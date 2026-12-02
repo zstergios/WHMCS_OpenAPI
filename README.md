@@ -15,3 +15,5 @@ $openAPI=dirname(__FILE__)."/modules/addons/openAPI/init.php";
 if(!file_exists($openAPI)) exit('This addon requires openAPI addon module');
 require($openAPI);
 ```
+
+<!-- last maintained: 2026-12-02 -->
