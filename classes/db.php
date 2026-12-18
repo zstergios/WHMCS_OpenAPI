@@ -22,6 +22,8 @@ class WOADB{
 	protected $enableErrors=0;
 	public $enableExplain=0;
 	protected $sql_query='';
+	protected $queries=array(); //PHP 8.2: dynamic properties are deprecated, declare it
+	protected $port=null;
 	
 	//DB
 	private $host = '127.0.0.1';
@@ -39,6 +41,8 @@ class WOADB{
 		
 	function __construct()
 	{
+		//PHP 7+: legacy mysql_* (and MYSQL_ASSOC) no longer exist, pick mysqli even if connect() never runs
+		if(!function_exists('mysql_query')) { $this->useMysqli=true; $this->mysqlActive=false; }
 		if(defined("WHMCS")) $this->loadFromConfig(ROOTDIR,'configuration.php');
 	}
 	
@@ -53,13 +57,20 @@ class WOADB{
 		
 		if(empty($configfile) || !file_exists($configfile)) exit($file. " not found at ".$configfile);
 		require($configfile);
-		
+
 		$this->host = isset($db_host)? $db_host : (isset($host)?$host:'127.0.0.1');
 		$this->dbname = isset($db_name)? $db_name : (isset($dbname)?$dbname:NULL);
 		$this->dbuser = isset($db_username)? $db_username : (isset($dbuser)?$dbuser:NULL);
 		$this->dbpass = isset($db_password)? $db_password : (isset($dbpass)?$dbpass:NULL);
 		$this->charset = isset($mysql_charset)? $mysql_charset : (isset($charset)?$charset:NULL);
-		
+		$this->port = isset($db_port) && $db_port ? (int)$db_port : null;
+		//WHMCS allows "host:port" in configuration.php
+		if(strpos((string)$this->host,':')!==false && strpos($this->host,'/')===false)
+		{
+			list($h,$p)=explode(':',$this->host,2);
+			if(is_numeric($p)){ $this->host=$h; $this->port=(int)$p; }
+		}
+
 		$this->close(); //close previous connection if exists
 		$this->connect();
 	}
@@ -86,33 +97,37 @@ class WOADB{
 	{	
 		if($this->conn) return true;
 				
-		//Check if there is already connection
-		if(!function_exists('@mysql_query') || !@mysql_query('SELECT 1'))
+		//Check if there is already connection (legacy mysql_* extension, removed in PHP 7)
+		if(!function_exists('mysql_query') || !@mysql_query('SELECT 1'))
 		{
 			$this->mysqlActive=false;
 		}
-		
+
 		//Check if Mysqli is available
 		if(function_exists("mysqli_connect") && !$this->mysqlActive)
-		{ 
+		{
 			$this->useMysqli=true;
+			//PHP 8.1 made mysqli throw exceptions by default; this class expects false/error() semantics
+			if(function_exists('mysqli_report')) mysqli_report(MYSQLI_REPORT_OFF);
 		}
-				
+
 		#Connect to DB
 		if(!$this->mysqlActive && !empty($this->host) && !empty($this->dbname) && !empty($this->dbuser))
 		{
 			//Fix password issue
 			if(empty($this->dbpass)) $this->dbpass=NULL;
-			
-			if($this->useMysqli)	
-				$this->conn = mysqli_connect($this->host,$this->dbuser,$this->dbpass);
+
+			if($this->useMysqli)
+			{
+				$this->conn = @mysqli_connect($this->host,$this->dbuser,$this->dbpass,'',$this->port?$this->port:null);
+			}
 			else
 				$this->conn = @mysql_connect($this->host,$this->dbuser,$this->dbpass);
-			
+
 			#Check Connect
 			if(!$this->conn)
 			{
-				exit($this->error());
+				exit($this->useMysqli?mysqli_connect_error():'Database connection failed');
 			}
 			
 			#SelectDB
@@ -158,9 +173,10 @@ class WOADB{
 	//Escape String
 	public function safe($q)
 	{
-		if($this->useMysqli) 
-			return mysqli_real_escape_string($this->conn,$q);
-		else 
+		$q=(string)$q; //PHP 8.1: null is deprecated for string params
+		if($this->useMysqli)
+			return $this->conn?mysqli_real_escape_string($this->conn,$q):addslashes($q);
+		else
 			return @mysql_real_escape_string($q);
 	}
 	
@@ -211,12 +227,12 @@ class WOADB{
 	//Set query
 	public function query($q)
 	{
-		$this->sql_query=trim($q);
-		
+		$this->sql_query=trim((string)$q);
+
 		$startTime=time();
 		if($this->useMysqli)
-		{ 
-			$this->last_query=mysqli_query($this->conn,$this->sql_query);
+		{
+			$this->last_query=$this->conn?mysqli_query($this->conn,$this->sql_query):false;
 		}
 		else
 		{
@@ -347,14 +363,14 @@ class WOADB{
 		if(empty($data) || !is_array($data)) $data=array(0=>NULL);
 		return $data[0];
 	}
-	
+
 	public function getIntValue($q)
-	{		
+	{
 		return (int)$this->getValue($q);
 	}
-	
+
 	public function getFloatValue($q)
-	{		
+	{
 		return (float)$this->getValue($q);
 	}
 	
@@ -390,19 +406,21 @@ class WOADB{
 		{
 			$type=str_replace('MYSQL','MYSQLI',$type);
 		}
-		if($rs === FALSE) return false;
+		//PHP 8: mysqli_fetch_array(true) (result of INSERT/UPDATE) throws TypeError, so only accept result sets
+		if($rs === FALSE || $rs === TRUE || $rs === null) return false;
 		if($this->useMysqli)
-			return mysqli_fetch_array($rs,constant($type));
+			return ($rs instanceof mysqli_result)?mysqli_fetch_array($rs,constant($type)):false;
 		else
 			return @mysql_fetch_array($rs,constant($type));
 	}
-	
+
 	//Fetch row
 	public function fetch_row($rs=null)
 	{
 		if(is_null($rs)) $rs=$this->last_query;
+		if($rs === FALSE || $rs === TRUE || $rs === null) return false;
 		if($this->useMysqli)
-			return mysqli_fetch_row($rs);
+			return ($rs instanceof mysqli_result)?mysqli_fetch_row($rs):false;
 		else
 			return @mysql_fetch_row($rs);
 	}
@@ -422,42 +440,42 @@ class WOADB{
 	{
 		if(is_null($rs)) $rs=$this->last_query;
 		if($this->useMysqli)
-			return (int)mysqli_num_fields($rs);
+			return ($rs instanceof mysqli_result)?(int)mysqli_num_fields($rs):0;
 		else
 			return (int)@mysql_num_fields($rs);
-	}	
-	
+	}
+
 	//get number of rows
 	public function num_rows($rs=null)
 	{
 		if(is_null($rs)) $rs=$this->last_query;
 		if($this->useMysqli)
-			return (int)mysqli_num_rows($rs);
+			return ($rs instanceof mysqli_result)?(int)mysqli_num_rows($rs):0;
 		else
 			return (int)@mysql_num_rows($rs);
 	}
-	
+
 	//get affected rows (insert/update/delete)
 	public function affected_rows()
 	{
-		if($this->useMysqli) return (int)@mysqli_affected_rows($this->conn);
+		if($this->useMysqli) return $this->conn?(int)@mysqli_affected_rows($this->conn):0;
 		return (int)@mysql_affected_rows($this->conn);
 	}
-	
+
 	//Get error message
 	public function error($rs=null)
 	{
 		if($this->useMysqli)
-			return mysqli_error($this->conn);
+			return $this->conn?mysqli_error($this->conn):(string)mysqli_connect_error();
 		else
 			return @mysql_error($this->conn);
 	}
-	
+
 	//Get error number
 	public function errno($rs=null)
 	{
 		if($this->useMysqli)
-			return mysqli_errno($this->conn);
+			return $this->conn?mysqli_errno($this->conn):(int)mysqli_connect_errno();
 		else
 			return @mysql_errno($this->conn);
 	}
@@ -478,14 +496,16 @@ class WOADB{
 	
 	protected function isNULL($value)
 	{
-		return (!is_numeric($value) && ($value===NULL || strtoupper($value)=='NULL'))?true:false;
+		if($value===NULL) return true;
+		return (!is_numeric($value) && is_string($value) && strtoupper($value)=='NULL')?true:false;
 	}
-	
+
 	protected function getValueStatement($value)
 	{
 		if(is_array($value))
 		{
-			$data=array_map(array($this, 'safe'), $value);
+			if(!count($value)) return ' IN (NULL)';
+			$data=array_map(array($this, 'quoteValue'), $value);
 			return ' IN ('.implode(',',$data).')';
 		}
 		else
@@ -502,7 +522,8 @@ class WOADB{
 		@set_time_limit(0);
 		@ini_set('memory_limit', '10000M');
 
-		$sql_query = @fread(@fopen($dbms_schema, 'r'), @filesize($dbms_schema)) or exit('problem with '.$dbms_schema);
+		$sql_query = @file_get_contents($dbms_schema);
+		if($sql_query===false) exit('problem with '.$dbms_schema);
 		$sql_query = $this->remove_remarks($sql_query);
 		$sql_query = $this->split_sql_file($sql_query, ';');
 		
@@ -598,7 +619,7 @@ class WOADB{
 	   for ($i = 0; $i < $token_count; $i++)
 	   {
 		  // Don't wanna add an empty string as the last thing in the array.
-		  if (($i != ($token_count - 1)) || (strlen($tokens[$i] > 0)))
+		  if (($i != ($token_count - 1)) || (strlen($tokens[$i]) > 0))
 		  {
 			 // This is the total number of single quotes in the token.
 			 $total_quotes = preg_match_all("/'/", $tokens[$i], $matches);
