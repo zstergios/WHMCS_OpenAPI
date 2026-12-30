@@ -42,7 +42,8 @@ class WOADB{
 	function __construct()
 	{
 		//PHP 7+: legacy mysql_* (and MYSQL_ASSOC) no longer exist, pick mysqli even if connect() never runs
-		if(!function_exists('mysql_query')) { $this->useMysqli=true; $this->mysqlActive=false; }
+		//extension_loaded, not function_exists: WHMCS/other modules may polyfill mysql_query() without the MYSQL_* constants
+		if(!extension_loaded('mysql')) { $this->useMysqli=true; $this->mysqlActive=false; }
 		if(defined("WHMCS")) $this->loadFromConfig(ROOTDIR,'configuration.php');
 	}
 	
@@ -98,7 +99,7 @@ class WOADB{
 		if($this->conn) return true;
 				
 		//Check if there is already connection (legacy mysql_* extension, removed in PHP 7)
-		if(!function_exists('mysql_query') || !@mysql_query('SELECT 1'))
+		if(!extension_loaded('mysql') || !@mysql_query('SELECT 1'))
 		{
 			$this->mysqlActive=false;
 		}
